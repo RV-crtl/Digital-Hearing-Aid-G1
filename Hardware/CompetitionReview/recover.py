@@ -71,24 +71,47 @@ if conflicts:print('Conflicting embedded symbols',conflicts)
 lib=root/'RecoveredEmbedded';lib.mkdir(exist_ok=True)
 for a,ss in symbols.items():
  f=lib/(a+'.kicad_sym')
- f.write_text('(kicad_symbol_lib (version 20231120) (generator "eeschema")\n'+'\n'.join(ss.values())+'\n)\n')
+ f.write_text('(kicad_symbol_lib (version '+re.search(r'\(version (\d+)\)',next(root.glob('*.kicad_sch')).read_text())[1]+') (generator "eeschema")\n'+'\n'.join(ss.values())+'\n)\n')
  sa[a]=var+'/RecoveredEmbedded/'+f.name
 b=p.LoadBoard(str(next(root.glob('*.kicad_pcb'))))
 fpcounts=collections.Counter();fpseen=set()
+# Native board writer is reliable even when the Python footprint-library plugin is unavailable.
+# Normalize on an in-memory scratch copy, then extract the actual native footprint blocks.
+selected={}
 for fp in b.GetFootprints():
  id=fp.GetFPID();a=str(id.GetLibNickname());n=str(id.GetLibItemName())
- if a not in missing_f or not n:continue
- k=(a,n)
- if k in fpseen:continue
- fpseen.add(k);d=lib/(a+'.pretty');d.mkdir(exist_ok=True)
- # KiCad's native library writer normalizes board instance placement.
- c=p.Cast_to_FOOTPRINT(fp.Duplicate(False))
- c.SetReference('REF**')
- if c.IsFlipped():c.Flip(c.GetPosition(),False)
- c.SetOrientationDegrees(0);c.SetPosition(p.VECTOR2I(0,0))
- for pad in c.Pads():pad.SetNetCode(0)
- p.FootprintSave(str(d),c)
+ if a not in missing_f or not n or (a,n) in fpseen:continue
+ fpseen.add((a,n));selected[fp.GetReference()]=(a,n)
+ if fp.IsFlipped():fp.Flip(fp.GetPosition(),False)
+ fp.SetOrientationDegrees(0);fp.SetPosition(p.VECTOR2I(0,0))
+ for pad in fp.Pads():pad.SetNetCode(0)
+scratch=out/'scratch_library_board.kicad_pcb'
+p.SaveBoard(str(scratch),b)
+src=scratch.read_text();version=re.search(r'\(version (\d+)\)',src)[1]
+keep={'layer','descr','tags','property','attr','fp_text','fp_text_box','fp_line','fp_rect','fp_circle','fp_arc','fp_poly','fp_curve','pad','model','zone','group','embedded_fonts','embedded_files','solder_mask_margin','solder_paste_margin','solder_paste_ratio','clearance','zone_connect','thermal_width','thermal_gap','net_tie_pad_groups','duplicate_pad_numbers_are_jumpers','private_layers','component_classes'}
+for node in children(src,src.index('(')):
+ if not node.startswith('(footprint '):continue
+ fields=list(children(node,0));ref=None
+ for ch in fields:
+  m=re.match(r'\(property "Reference" "([^"]+)"',ch)
+  if m:ref=m[1];break
+  m=re.match(r'\(fp_text reference "([^"]+)"',ch)
+  if m:ref=m[1];break
+ if ref not in selected:continue
+ a,n=selected.pop(ref);d=lib/(a+'.pretty');d.mkdir(exist_ok=True)
+ fs=[]
+ for ch in fields:
+  tag=re.match(r'\((\S+?)(?:\s|\))',ch)[1]
+  if tag not in keep:continue
+  if tag=='property':
+   ch=re.sub(r'^\(property "Reference" "[^"]+"','(property "Reference" "REF**"',ch)
+  if tag=='fp_text':ch=re.sub(r'^\(fp_text reference "[^"]+"','(fp_text reference "REF**"',ch)
+  if tag=='pad':ch=re.sub(r'\(net (?:\d+\s+)?"[^"]*"\)|\(net 0\)','',ch)
+  fs.append(ch)
+ (d/(n+'.kicad_mod')).write_text('(footprint '+json.dumps(n)+' (version '+version+') (generator "pcbnew")\n'+'\n'.join(fs)+'\n)\n')
  fa[a]=var+'/RecoveredEmbedded/'+d.name;fpcounts[a]+=1
+assert not selected,selected
+scratch.unlink()
 write_table(symtab,sa,'sym');write_table(fptab,fa,'fp')
 data={'connector_pin_type_corrections':changed,'missing_symbol_aliases':sorted(missing_s),'missing_footprint_aliases':sorted(missing_f),'recovered_symbol_count':sum(map(len,symbols.values())),'recovered_footprint_count':sum(fpcounts.values()),'symbol_conflicts':conflicts,'unresolved_symbol_aliases':sorted(missing_s-symbols.keys()),'unresolved_footprint_aliases':sorted(missing_f-fpcounts.keys()),'qualification':'Embedded snapshots only; original vendor provenance and rights not established.'}
 (out/'library_recovery.json').write_text(json.dumps(data,indent=2));print(json.dumps(data,indent=2))
