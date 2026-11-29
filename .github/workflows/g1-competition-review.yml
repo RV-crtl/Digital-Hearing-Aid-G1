@@ -1,0 +1,48 @@
+name: G1 competition engineering review
+on:
+  push:
+    branches: ['feature/g1-competition-review']
+    paths: ['Hardware/CompetitionReview/**', '.github/workflows/g1-competition-review.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-review:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Baseline source audit
+        run: python3 Validation/python/audit_kicad.py
+      - name: Prepare isolated review copies
+        run: |
+          mkdir -p review/base review/candidate review/evidence
+          cp -a Hardware/Original_KiCad/. review/base/
+          cp -a Hardware/Original_KiCad/. review/candidate/
+          docker pull kicad/kicad:10.0.8
+          docker run --rm --entrypoint kicad-cli kicad/kicad:10.0.8 version
+          mkdir -p "$RUNNER_TEMP/g1-bin"
+          cat > "$RUNNER_TEMP/g1-bin/kicad-cli" <<'SH'
+          #!/bin/bash
+          exec docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/work" -w /work --entrypoint kicad-cli kicad/kicad:10.0.8 "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/g1-bin/kicad-cli"
+          echo "$RUNNER_TEMP/g1-bin" >> "$GITHUB_PATH"
+      - name: Native baseline reports
+        run: |
+          kicad-cli pcb drc --refill-zones --save-board --schematic-parity --format json -o review/evidence/base_drc.json review/base/260510-Digital_hearing_aid.kicad_pcb
+          kicad-cli sch erc --format json -o review/evidence/base_erc.json review/base/260510-Digital_hearing_aid.kicad_sch
+      - name: Conservative copper consolidation and rear branding
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/work" -w /work --entrypoint /usr/bin/python3 kicad/kicad:10.0.8 Hardware/CompetitionReview/refine.py review/base/260510-Digital_hearing_aid.kicad_pcb review/candidate/260510-Digital_hearing_aid.kicad_pcb review/evidence/optimization.json
+          kicad-cli pcb drc --refill-zones --save-board --schematic-parity --format json -o review/evidence/candidate_drc.json review/candidate/260510-Digital_hearing_aid.kicad_pcb
+          kicad-cli sch erc --format json -o review/evidence/candidate_erc.json review/candidate/260510-Digital_hearing_aid.kicad_sch
+      - name: Compare findings; no PCB export until rights gate
+        run: python3 Hardware/CompetitionReview/compare.py review/evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: G1-engineering-review-metrics
+          path: |
+            review/evidence/optimization.json
+            review/evidence/comparison.json
+            Validation/results/kicad_audit.json
