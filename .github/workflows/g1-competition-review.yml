@@ -58,6 +58,21 @@ jobs:
           kicad-cli pcb drc --schematic-parity --format json -o review/evidence/recovered_drc.json review/candidate/260510-Digital_hearing_aid.kicad_pcb
           kicad-cli sch erc --format json -o review/evidence/recovered_erc.json review/candidate/260510-Digital_hearing_aid.kicad_sch
           python3 Hardware/CompetitionReview/recovery_report.py review/evidence
+      - name: Confirm electrical netlist unchanged
+        run: |
+          kicad-cli sch export netlist --format kicadxml -o review/evidence/base.xml review/base/260510-Digital_hearing_aid.kicad_sch
+          kicad-cli sch export netlist --format kicadxml -o review/evidence/recovered.xml review/candidate/260510-Digital_hearing_aid.kicad_sch
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET, json
+          def data(p):
+              r=ET.parse(p)
+              return {n.get('name'):sorted((x.get('ref'),x.get('pin')) for x in n.findall('node')) for n in r.findall('./nets/net')}
+          a=data('review/evidence/base.xml');b=data('review/evidence/recovered.xml')
+          assert a==b,'Electrical netlist changed'
+          print('Identical nets and component pin assignments:',len(a))
+          Path('review/evidence/netlist_check.json').write_text(json.dumps({'identical':True,'nets':len(a)}))
+          PY
       - name: Compare findings; no PCB export until rights gate
         run: python3 Hardware/CompetitionReview/compare.py review/evidence
       - uses: actions/upload-artifact@v4
@@ -69,4 +84,5 @@ jobs:
             review/evidence/comparison.json
             review/evidence/library_recovery.json
             review/evidence/recovery_comparison.json
+            review/evidence/netlist_check.json
             Validation/results/kicad_audit.json
