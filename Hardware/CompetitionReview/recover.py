@@ -1,0 +1,79 @@
+"""Recover *embedded design snapshots*, never substitute unverified vendor models.
+Only missing local library namespaces are reconstructed. Original board/sheets untouched.
+Run on review copy; licences and provenance remain outstanding.
+"""
+from pathlib import Path
+import sys,re,json,collections,hashlib
+import pcbnew as p
+root=Path(sys.argv[1]);out=Path(sys.argv[2]);out.mkdir(parents=True,exist_ok=True)
+def children(s,start):
+ depth=0;quote=False;esc=False;begin=None
+ for i in range(start,len(s)):
+  c=s[i]
+  if quote:
+   if esc:esc=False
+   elif c=='\\':esc=True
+   elif c=='"':quote=False
+   continue
+  if c=='"':quote=True;continue
+  if c=='(':
+   depth+=1
+   if depth==2:begin=i
+  elif c==')':
+   if depth==2 and begin is not None:yield s[begin:i+1];begin=None
+   depth-=1
+   if depth==0:return
+def named(s,tag):
+ m=re.match(r'\('+tag+r'\s+"((?:\\.|[^"\\])*)"',s)
+ return m[1] if m else None
+def aliases(table):
+ s=table.read_text()
+ return {m[0]:m[1] for m in re.findall(r'\(lib\s+\(name "([^"]+)"\)\s+\(type "[^"]+"\)\s+\(uri "([^"]+)"\)',s)}
+def write_table(path,entries,kind):
+ tag='fp_lib_table' if kind=='fp' else 'sym_lib_table'
+ path.write_text('('+tag+'\n (version 7)\n'+''.join(f' (lib (name "{a}") (type "KiCad") (uri "{u}") (options "") (descr "Embedded snapshot; not vendor-qualified"))\n' for a,u in sorted(entries.items()))+')\n')
+var='$'+'{KIPRJMOD}'
+symtab=root/'sym-lib-table';fptab=root/'fp-lib-table'
+sa=aliases(symtab);fa=aliases(fptab)
+missing_s={a for a,u in sa.items() if not Path(u.replace(var,str(root))).exists()}
+missing_f={a for a,u in fa.items() if not Path(u.replace(var,str(root))).exists()}
+symbols=collections.defaultdict(dict);conflicts=[]
+for path in sorted(root.glob('*.kicad_sch')):
+ s=path.read_text()
+ for node in children(s,s.index('(')):
+  if not node.startswith('(lib_symbols'):continue
+  for sym in children(node,0):
+   name=named(sym,'symbol')
+   if not name or ':' not in name:continue
+   a,n=name.split(':',1)
+   if a not in missing_s:continue
+   content=sym.replace('(symbol "'+name+'"','(symbol "'+n+'"',1)
+   old=symbols[a].get(n)
+   if old and old!=content:conflicts.append((a,n,path.name))
+   else:symbols[a][n]=content
+# Do not silently choose between conflicting snapshots.
+if conflicts:print('Conflicting embedded symbols',conflicts)
+lib=root/'RecoveredEmbedded';lib.mkdir(exist_ok=True)
+for a,ss in symbols.items():
+ f=lib/(a+'.kicad_sym')
+ f.write_text('(kicad_symbol_lib (version 20231120) (generator "eeschema")\n'+'\n'.join(ss.values())+'\n)\n')
+ sa[a]=var+'/RecoveredEmbedded/'+f.name
+b=p.LoadBoard(str(next(root.glob('*.kicad_pcb'))))
+fpcounts=collections.Counter();fpseen=set()
+for fp in b.GetFootprints():
+ id=fp.GetFPID();a=str(id.GetLibNickname());n=str(id.GetLibItemName())
+ if a not in missing_f or not n:continue
+ k=(a,n)
+ if k in fpseen:continue
+ fpseen.add(k);d=lib/(a+'.pretty');d.mkdir(exist_ok=True)
+ # KiCad's native library writer normalizes board instance placement.
+ c=fp.Duplicate() if hasattr(fp,'Duplicate') else p.FOOTPRINT(fp)
+ c.SetReference('REF**')
+ if c.IsFlipped():c.Flip(c.GetPosition(),False)
+ c.SetOrientationDegrees(0);c.SetPosition(p.VECTOR2I(0,0))
+ for pad in c.Pads():pad.SetNetCode(0)
+ p.FootprintSave(str(d),c)
+ fa[a]=var+'/RecoveredEmbedded/'+d.name;fpcounts[a]+=1
+write_table(symtab,sa,'sym');write_table(fptab,fa,'fp')
+data={'missing_symbol_aliases':sorted(missing_s),'missing_footprint_aliases':sorted(missing_f),'recovered_symbol_count':sum(map(len,symbols.values())),'recovered_footprint_count':sum(fpcounts.values()),'symbol_conflicts':conflicts,'unresolved_symbol_aliases':sorted(missing_s-symbols.keys()),'unresolved_footprint_aliases':sorted(missing_f-fpcounts.keys()),'qualification':'Embedded snapshots only; original vendor provenance and rights not established.'}
+(out/'library_recovery.json').write_text(json.dumps(data,indent=2));print(json.dumps(data,indent=2))

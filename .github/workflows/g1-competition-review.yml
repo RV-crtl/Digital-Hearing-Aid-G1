@@ -36,6 +36,28 @@ jobs:
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/work" -w /work --entrypoint /usr/bin/python3 kicad/kicad:10.0.8 Hardware/CompetitionReview/refine.py review/base/260510-Digital_hearing_aid.kicad_pcb review/candidate/260510-Digital_hearing_aid.kicad_pcb review/evidence/optimization.json
           kicad-cli pcb drc --refill-zones --save-board --schematic-parity --format json -o review/evidence/candidate_drc.json review/candidate/260510-Digital_hearing_aid.kicad_pcb
           kicad-cli sch erc --format json -o review/evidence/candidate_erc.json review/candidate/260510-Digital_hearing_aid.kicad_sch
+      - name: Identify inherited electrical findings
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          for file in ['candidate_erc.json','candidate_drc.json']:
+              r=json.loads((Path('review/evidence')/file).read_text())
+              def walk(x):
+                  if isinstance(x,dict):
+                      if x.get('type') in ('power_pin_not_driven','footprint_filters_mismatch','footprint_filter'):
+                          print(json.dumps(x))
+                      for y in x.values(): walk(y)
+                  elif isinstance(x,list):
+                      for y in x: walk(y)
+              walk(r)
+          PY
+      - name: Recover embedded library snapshots on candidate copy
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/work" -w /work --entrypoint /usr/bin/python3 kicad/kicad:10.0.8 Hardware/CompetitionReview/recover.py review/candidate review/evidence
+          kicad-cli pcb drc --schematic-parity --format json -o review/evidence/recovered_drc.json review/candidate/260510-Digital_hearing_aid.kicad_pcb
+          kicad-cli sch erc --format json -o review/evidence/recovered_erc.json review/candidate/260510-Digital_hearing_aid.kicad_sch
+          python3 Hardware/CompetitionReview/recovery_report.py review/evidence
       - name: Compare findings; no PCB export until rights gate
         run: python3 Hardware/CompetitionReview/compare.py review/evidence
       - uses: actions/upload-artifact@v4
@@ -45,4 +67,6 @@ jobs:
           path: |
             review/evidence/optimization.json
             review/evidence/comparison.json
+            review/evidence/library_recovery.json
+            review/evidence/recovery_comparison.json
             Validation/results/kicad_audit.json
