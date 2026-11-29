@@ -37,6 +37,21 @@ symtab=root/'sym-lib-table';fptab=root/'fp-lib-table'
 sa=aliases(symtab);fa=aliases(fptab)
 missing_s={a for a,u in sa.items() if not Path(u.replace(var,str(root))).exists()}
 missing_f={a for a,u in fa.items() if not Path(u.replace(var,str(root))).exists()}
+# Correct imported microphone connector signal pin types (J16, DFSDM_CLK/DOUT).
+# The connector is passive; its original power_in metadata is inappropriate.
+changed=[]
+for path in sorted(root.glob('*.kicad_sch')):
+ t=path.read_text()
+ for node in children(t,t.index('(')):
+  if not node.startswith('(lib_symbols'):continue
+  for sym in children(node,0):
+   if named(sym,'symbol')!='JST-SH-04:SM04B-SRSS-TB':continue
+   new=sym.replace('(pin power_in line','(pin passive line')
+   if sym!=new:
+    t=t.replace(sym,new,1);changed.append([path.name,sym.count('(pin power_in line')])
+ path.write_text(t)
+print('Connector pin-type corrections',changed)
+assert any(x[0]=='Audio.kicad_sch' and x[1]==2 for x in changed)
 symbols=collections.defaultdict(dict);conflicts=[]
 for path in sorted(root.glob('*.kicad_sch')):
  s=path.read_text()
@@ -67,7 +82,7 @@ for fp in b.GetFootprints():
  if k in fpseen:continue
  fpseen.add(k);d=lib/(a+'.pretty');d.mkdir(exist_ok=True)
  # KiCad's native library writer normalizes board instance placement.
- c=fp.Duplicate(False) if hasattr(fp,'Duplicate') else p.FOOTPRINT(fp)
+ c=p.Cast_to_FOOTPRINT(fp.Duplicate(False))
  c.SetReference('REF**')
  if c.IsFlipped():c.Flip(c.GetPosition(),False)
  c.SetOrientationDegrees(0);c.SetPosition(p.VECTOR2I(0,0))
@@ -75,5 +90,5 @@ for fp in b.GetFootprints():
  p.FootprintSave(str(d),c)
  fa[a]=var+'/RecoveredEmbedded/'+d.name;fpcounts[a]+=1
 write_table(symtab,sa,'sym');write_table(fptab,fa,'fp')
-data={'missing_symbol_aliases':sorted(missing_s),'missing_footprint_aliases':sorted(missing_f),'recovered_symbol_count':sum(map(len,symbols.values())),'recovered_footprint_count':sum(fpcounts.values()),'symbol_conflicts':conflicts,'unresolved_symbol_aliases':sorted(missing_s-symbols.keys()),'unresolved_footprint_aliases':sorted(missing_f-fpcounts.keys()),'qualification':'Embedded snapshots only; original vendor provenance and rights not established.'}
+data={'connector_pin_type_corrections':changed,'missing_symbol_aliases':sorted(missing_s),'missing_footprint_aliases':sorted(missing_f),'recovered_symbol_count':sum(map(len,symbols.values())),'recovered_footprint_count':sum(fpcounts.values()),'symbol_conflicts':conflicts,'unresolved_symbol_aliases':sorted(missing_s-symbols.keys()),'unresolved_footprint_aliases':sorted(missing_f-fpcounts.keys()),'qualification':'Embedded snapshots only; original vendor provenance and rights not established.'}
 (out/'library_recovery.json').write_text(json.dumps(data,indent=2));print(json.dumps(data,indent=2))
