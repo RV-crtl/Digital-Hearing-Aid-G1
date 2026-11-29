@@ -73,8 +73,32 @@ jobs:
           print('Identical nets and component pin assignments:',len(a))
           Path('review/evidence/netlist_check.json').write_text(json.dumps({'identical':True,'nets':len(a)}))
           PY
-      - name: Compare findings; no PCB export until rights gate
+      - name: Compare baseline and optimized geometry
         run: python3 Hardware/CompetitionReview/compare.py review/evidence
+      - name: Final engineering gate and submission archive
+        run: |
+          python3 Hardware/CompetitionReview/package.py
+          kicad-cli pcb render --side top --width 1800 --height 1400 -o review/evidence/front.png review/candidate/260510-Digital_hearing_aid.kicad_pcb || true
+          kicad-cli pcb render --side bottom --width 1800 --height 1400 -o review/evidence/rear.png review/candidate/260510-Digital_hearing_aid.kicad_pcb || true
+          cp Hardware/CompetitionReview/SUBMISSION.md review/candidate/README_SUBMISSION.md
+          cd review/candidate
+          zip -qr ../../QuietRiot_G1_KiCad.zip . -x '*.kicad_prl' '*.lck' '*-backups/*'
+          cd ../..
+          mkdir -p submission
+          cp QuietRiot_G1_KiCad.zip submission/
+          cp Hardware/CompetitionReview/SUBMISSION.md submission/
+          cp review/evidence/{recovered_drc.json,recovered_erc.json,netlist_check.json,optimization.json,library_recovery.json,release_status.json} submission/
+          cp review/evidence/*.png submission/ || true
+          zip -qr QuietRiot_G1_Submission.zip submission
+          unzip -tq QuietRiot_G1_KiCad.zip
+          unzip -tq QuietRiot_G1_Submission.zip
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: QuietRiot-G1-submission
+          path: |
+            QuietRiot_G1_Submission.zip
+            QuietRiot_G1_KiCad.zip
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -85,5 +109,4 @@ jobs:
             review/evidence/library_recovery.json
             review/evidence/recovery_comparison.json
             review/evidence/netlist_check.json
-            review/evidence/u11_geometry.json
             Validation/results/kicad_audit.json
