@@ -67,7 +67,7 @@ for fp in b.GetFootprints():
  if k in fpseen:continue
  fpseen.add(k);d=lib/(a+'.pretty');d.mkdir(exist_ok=True)
  # KiCad's native library writer normalizes board instance placement.
- c=fp.Duplicate() if hasattr(fp,'Duplicate') else p.FOOTPRINT(fp)
+ c=fp.Duplicate(False) if hasattr(fp,'Duplicate') else p.FOOTPRINT(fp)
  c.SetReference('REF**')
  if c.IsFlipped():c.Flip(c.GetPosition(),False)
  c.SetOrientationDegrees(0);c.SetPosition(p.VECTOR2I(0,0))
