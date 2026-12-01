@@ -1,0 +1,32 @@
+name: Quiet Riot PCBWay H24-C portable evidence
+on:
+  push:
+    branches: ['feature/pcbway-h24-c']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run actual portable R26 modules
+        run: |
+          mkdir -p export/{Core/Src,Core/Inc,Tests,Validation,Documentation}
+          cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all -I Core/Inc Tests/test_r26_dsp.c Core/Src/g1_ambient_dsp.c Core/Src/g1_scene_ml.c Core/Src/tc_cleanup.c -lm -o /tmp/r26
+          /tmp/r26 | tee export/Validation/r26_test.txt
+          cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all -I Core/Inc Tests/test_pcbway_scene.c Core/Src/g1_scene_ml.c -o /tmp/scene
+          /tmp/scene | tee export/Validation/scene_check.json
+          cp Core/Src/{g1_ambient_dsp,g1_scene_ml,tc_cleanup}.c export/Core/Src/
+          cp Core/Inc/{g1_ambient_dsp,g1_scene_ml,tc_cleanup}.h export/Core/Inc/
+          cp Tests/{test_r26_dsp,test_pcbway_scene}.c export/Tests/
+          cp Documentation/THIRD_PARTY_PROVENANCE.md export/Documentation/
+          cp submission/pcbway/README.md export/README.md
+          git rev-parse HEAD > export/SOURCE_COMMIT.txt
+          (cd export && zip -qr ../QuietRiot_Portable_DSP.zip .)
+          unzip -tq QuietRiot_Portable_DSP.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QuietRiot-PCBWay-DSP-evidence
+          path: QuietRiot_Portable_DSP.zip
