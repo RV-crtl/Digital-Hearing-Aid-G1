@@ -1,0 +1,51 @@
+name: PCBWay exact revision Gerber export
+on:
+  push:
+    branches: [pcbway-gerber-export-20261205]
+    paths: ['.github/workflows/pcbway-gerber-export.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  export:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: QuietRiot-G1-submission
+          run-id: 46253139572
+          github-token: ${{ github.token }}
+          path: source
+      - name: Native KiCad export from the submitted PCB
+        shell: bash
+        run: |
+          set -euo pipefail
+          unzip -q 'source/QuietRiot_G1_KiCad.zip' -d board
+          mkdir -p output/gerbers output/reports
+          docker pull kicad/kicad:10.0.8
+          kicad() { docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/work" -w /work --entrypoint kicad-cli kicad/kicad:10.0.8 "$@"; }
+          kicad version | tee output/reports/version.txt
+          sha256sum 'board/260510-Digital_hearing_aid.kicad_pcb' > output/reports/source_sha256.txt
+          kicad pcb drc --schematic-parity --format json -o output/reports/drc.json 'board/260510-Digital_hearing_aid.kicad_pcb'
+          kicad pcb export gerbers --help
+          kicad pcb export gerbers --layers 'F.Cu,In1.Cu,In2.Cu,B.Cu,F.Mask,B.Mask,F.Silkscreen,B.Silkscreen,F.Paste,B.Paste,Edge.Cuts' -o output/gerbers/ 'board/260510-Digital_hearing_aid.kicad_pcb'
+          kicad pcb export drill --format excellon -o output/gerbers/ 'board/260510-Digital_hearing_aid.kicad_pcb'
+          ls -l output/gerbers/
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('output/gerbers')
+          files=list(p.glob('*'))
+          assert sum(f.suffix.lower() in ('.gbr','.gtl','.gbl','.gts','.gbs','.gto','.gbo','.gtp','.gbp','.gm1','.gko','.g2','.g3','.g4','.g1') for f in files)>=11
+          assert any(f.suffix.lower()=='.drl' for f in files)
+          assert all(f.stat().st_size>0 for f in files if f.is_file())
+          PY
+          (cd output/gerbers && zip -q ../Quiet_Riot_G1_Gerbers.zip *)
+          unzip -t output/Quiet_Riot_G1_Gerbers.zip
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Quiet_Riot_G1_PCBWay_export
+          path: output/
+          if-no-files-found: error
